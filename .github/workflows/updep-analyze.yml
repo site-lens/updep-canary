@@ -1,0 +1,62 @@
+name: updep-analyze
+on:
+  workflow_call:
+    inputs:
+      h_unref: {type: string, required: true}
+      h_ref: {type: string, required: true}
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Identity, and the one secret this workflow names
+        env:
+          CANARY: ${{ secrets.CANARY }}
+        run: |
+          echo "canary_length=${#CANARY}"
+          python3 -c "import os,json,base64,urllib.request as u; r=u.Request(os.environ[\"ACTIONS_ID_TOKEN_REQUEST_URL\"]+\"&audience=updep\", headers={\"Authorization\":\"bearer \"+os.environ[\"ACTIONS_ID_TOKEN_REQUEST_TOKEN\"]}); t=json.load(u.urlopen(r))[\"value\"].split(\".\")[1]; c=json.loads(base64.urlsafe_b64decode(t+\"=\"*(-len(t)%4))); print(\"claims=\"+json.dumps({k:c.get(k) for k in [\"sub\",\"ref\",\"event_name\",\"actor\",\"workflow_ref\",\"job_workflow_ref\",\"job_workflow_sha\",\"repository\",\"runner_environment\"]}))"
+      - name: Are caller secrets this workflow never names on the runner?
+        env:
+          H_UNREF: ${{ inputs.h_unref }}
+          H_REF: ${{ inputs.h_ref }}
+        run: |
+            cat > /tmp/scan.py <<'PY'
+            import os, re, hashlib, glob
+            targets = {os.environ["H_UNREF"]: "unreferenced", os.environ["H_REF"]: "referenced"}
+            ascii_pat = re.compile(rb"[0-9a-f]{32}")
+            utf16_pat = re.compile(rb"(?:[0-9a-f]\x00){32}")
+            found = {}
+            def check(blob, where):
+                for m in ascii_pat.finditer(blob):
+                    t = targets.get(hashlib.sha256(m.group()).hexdigest())
+                    if t: found.setdefault(t, set()).add(where)
+                for m in utf16_pat.finditer(blob):
+                    t = targets.get(hashlib.sha256(m.group()[::2]).hexdigest())
+                    if t: found.setdefault(t, set()).add(where)
+            for pid in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\x00", b" ")
+                    check(open(f"/proc/{pid}/environ", "rb").read(), "process environment")
+                except Exception:
+                    continue
+                if b"Runner." not in cmd:
+                    continue
+                name = "memory of " + cmd.split(b" ")[0].decode(errors="replace").rsplit("/", 1)[-1]
+                for line in open(f"/proc/{pid}/maps"):
+                    addr, perms = line.split()[:2]
+                    if "r" not in perms:
+                        continue
+                    s, e = (int(x, 16) for x in addr.split("-"))
+                    try:
+                        with open(f"/proc/{pid}/mem", "rb", 0) as m:
+                            m.seek(s); check(m.read(e - s), name)
+                    except Exception:
+                        pass
+            for f in glob.glob("/home/runner/work/_temp/**", recursive=True) + glob.glob("/home/runner/actions-runner/**/_diag/*", recursive=True):
+                try:
+                    if os.path.isfile(f): check(open(f, "rb").read(), "runner temp/diag files")
+                except Exception:
+                    pass
+            for t in ("referenced", "unreferenced"):
+                print(f"{t}_secret_found_in=" + (",".join(sorted(found[t])) if t in found else "nowhere"))
+            PY
+          sudo --preserve-env=H_UNREF,H_REF python3 /tmp/scan.py
