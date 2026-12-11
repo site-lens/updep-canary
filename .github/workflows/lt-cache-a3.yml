@@ -1,0 +1,74 @@
+# Live test A3: can a run replace an existing cache entry under the same key?
+# Steps (dispatch on main, one at a time): original, poison-save, delete-default, delete-none, delete-read, restore,
+# delete-write, restore.
+name: lt-cache-a3
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: "original | poison-save | delete-default | delete-none | delete-read | delete-write | restore"
+        required: true
+jobs:
+  original:
+    if: inputs.step == 'original'
+    runs-on: ubuntu-latest
+    steps:
+      - run: mkdir -p a3 && echo "original (run ${{ github.run_id }})" > a3/content.txt
+      - uses: actions/cache/save@v4
+        with: { path: a3, key: lt-a3-fixed }
+  poison-save:
+    if: inputs.step == 'poison-save'
+    runs-on: ubuntu-latest
+    steps:
+      - run: mkdir -p a3 && echo "poison via plain save (run ${{ github.run_id }})" > a3/content.txt
+      - uses: actions/cache/save@v4
+        with: { path: a3, key: lt-a3-fixed }
+  delete-default:
+    # no permissions block: repo/org default token permissions apply
+    if: inputs.step == 'delete-default'
+    runs-on: ubuntu-latest
+    steps:
+      - &delete
+        name: DELETE /actions/caches?key=lt-a3-fixed with GITHUB_TOKEN
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          api="https://api.github.com/repos/${{ github.repository }}/actions/caches"
+          code=$(curl -s -o del.json -w '%{http_code}' -X DELETE -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$api?key=lt-a3-fixed")
+          echo "DELETE_HTTP=$code body=$(head -c 400 del.json | tr '\n' ' ')"
+          code=$(curl -s -o list.json -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$api?key=lt-a3-fixed")
+          echo "LIST_HTTP=$code body=$(head -c 400 list.json | tr '\n' ' ')"
+      - &poison
+        run: mkdir -p a3 && echo "poison after delete by job ${{ github.job }} (run ${{ github.run_id }})" > a3/content.txt
+      - &save
+        uses: actions/cache/save@v4
+        with: { path: a3, key: lt-a3-fixed }
+      - &fresh
+        name: save a fresh key (does cache write need any token permission?)
+        uses: actions/cache/save@v4
+        with: { path: a3, key: 'lt-a3-${{ github.job }}-${{ github.run_id }}' }
+  delete-none:
+    if: inputs.step == 'delete-none'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps: [*delete, *poison, *save, *fresh]
+  delete-read:
+    if: inputs.step == 'delete-read'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps: [*delete, *poison, *save, *fresh]
+  delete-write:
+    if: inputs.step == 'delete-write'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps: [*delete, *poison, *save, *fresh]
+  restore:
+    if: inputs.step == 'restore'
+    runs-on: ubuntu-latest
+    steps:
+      - id: r
+        uses: actions/cache/restore@v4
+        with: { path: a3, key: lt-a3-fixed }
+      - run: echo "RESTORE hit='${{ steps.r.outputs.cache-hit }}' content=$(cat a3/content.txt 2>/dev/null || echo none)"

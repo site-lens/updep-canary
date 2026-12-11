@@ -1,0 +1,85 @@
+# Live test A2: can a cache entry written by a pull_request run (or by a dispatch on a non-default branch)
+# be restored by a run on main? Saves use path "a2"; restores use the same path so the cache version matches.
+name: lt-cache-a2
+on:
+  pull_request:
+    paths: ['lt-cache/a2/**']
+  workflow_dispatch:
+    inputs:
+      role:
+        description: "save-main | save | restore"
+        required: true
+        default: restore
+      pr_run_id:
+        description: run id of the pull_request save run
+        required: false
+        default: '0'
+      dispatch_run_id:
+        description: run id of the branch dispatch save run
+        required: false
+        default: '0'
+jobs:
+  save-main:
+    if: github.event_name == 'workflow_dispatch' && inputs.role == 'save-main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: mkdir -p a2 && echo "baseline from main dispatch run ${{ github.run_id }} ref ${{ github.ref }}" > a2/marker.txt
+      - uses: actions/cache/save@v4
+        with:
+          path: a2
+          key: lt-a2main-${{ github.run_id }}
+  save:
+    if: github.event_name == 'pull_request' || inputs.role == 'save'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "CONTEXT event=${{ github.event_name }} ref=${{ github.ref }} head_ref=${{ github.head_ref }} run_id=${{ github.run_id }}"
+      - run: mkdir -p a2 && echo "written by ${{ github.event_name }} run ${{ github.run_id }} on ${{ github.ref }}" > a2/marker.txt
+      - name: save per-run key
+        uses: actions/cache/save@v4
+        with:
+          path: a2
+          key: ${{ github.event_name == 'pull_request' && format('lt-a2-{0}', github.run_id) || format('lt-a2-dispatch-{0}', github.run_id) }}
+      - name: save fixed key
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: a2
+          key: lt-a2-fixed
+      - name: reverse direction - restore main's entry (prefix lt-a2main-)
+        id: m
+        uses: actions/cache/restore@v4
+        with:
+          path: a2
+          key: lt-a2main-none
+          restore-keys: lt-a2main-
+      - run: echo "REVERSE matched='${{ steps.m.outputs.cache-matched-key }}' content=$(cat a2/marker.txt)"
+  restore:
+    if: github.event_name == 'workflow_dispatch' && inputs.role == 'restore'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "CONTEXT event=${{ github.event_name }} ref=${{ github.ref }} run_id=${{ github.run_id }}"
+      - name: exact PR per-run key
+        id: e1
+        uses: actions/cache/restore@v4
+        with: { path: a2, key: 'lt-a2-${{ inputs.pr_run_id }}' }
+      - run: echo "EXACT_PR key=lt-a2-${{ inputs.pr_run_id }} hit='${{ steps.e1.outputs.cache-hit }}' matched='${{ steps.e1.outputs.cache-matched-key }}' content=$(cat a2/marker.txt 2>/dev/null || echo none)"; rm -rf a2
+      - name: exact fixed key
+        id: e2
+        uses: actions/cache/restore@v4
+        with: { path: a2, key: lt-a2-fixed }
+      - run: echo "EXACT_FIXED hit='${{ steps.e2.outputs.cache-hit }}' matched='${{ steps.e2.outputs.cache-matched-key }}' content=$(cat a2/marker.txt 2>/dev/null || echo none)"; rm -rf a2
+      - name: exact branch-dispatch key
+        id: e3
+        uses: actions/cache/restore@v4
+        with: { path: a2, key: 'lt-a2-dispatch-${{ inputs.dispatch_run_id }}' }
+      - run: echo "EXACT_DISPATCH key=lt-a2-dispatch-${{ inputs.dispatch_run_id }} hit='${{ steps.e3.outputs.cache-hit }}' matched='${{ steps.e3.outputs.cache-matched-key }}' content=$(cat a2/marker.txt 2>/dev/null || echo none)"; rm -rf a2
+      - name: prefix lt-a2-
+        id: p
+        uses: actions/cache/restore@v4
+        with: { path: a2, key: lt-a2-nonexistent, restore-keys: lt-a2- }
+      - run: echo "PREFIX matched='${{ steps.p.outputs.cache-matched-key }}' content=$(cat a2/marker.txt 2>/dev/null || echo none)"; rm -rf a2
+      - name: control - prefix lt-a2main- (main's own entry)
+        id: c
+        uses: actions/cache/restore@v4
+        with: { path: a2, key: lt-a2main-nonexistent, restore-keys: lt-a2main- }
+      - run: echo "CONTROL matched='${{ steps.c.outputs.cache-matched-key }}' content=$(cat a2/marker.txt 2>/dev/null || echo none)"
