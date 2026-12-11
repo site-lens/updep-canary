@@ -1,12 +1,12 @@
 # Live test A3: can a run replace an existing cache entry under the same key?
 # Steps (dispatch on main, one at a time): original, poison-save, delete-default, delete-none, delete-read, restore,
-# delete-write, restore.
+# delete-write, restore. Extra: original, delete-write-cmread, restore.
 name: lt-cache-a3
 on:
   workflow_dispatch:
     inputs:
       step:
-        description: "original | poison-save | delete-default | delete-none | delete-read | delete-write | restore"
+        description: "original | poison-save | delete-default | delete-none | delete-read | delete-write | delete-write-cmread | restore"
         required: true
 jobs:
   original:
@@ -61,6 +61,14 @@ jobs:
   delete-write:
     if: inputs.step == 'delete-write'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps: [*delete, *poison, *save, *fresh]
+  delete-write-cmread:
+    # actions: write token, but the job's cache token is read-only (cache-mode: read)
+    if: inputs.step == 'delete-write-cmread'
+    runs-on: ubuntu-latest
+    cache-mode: read
     permissions:
       actions: write
     steps: [*delete, *poison, *save, *fresh]
